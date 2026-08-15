@@ -1,0 +1,922 @@
+{
+  "info": {
+    "name": "Meeting Room Booking Service",
+    "description": "All seven endpoints from the assignment, plus the failure cases.\n\nImport, make sure the service is running on http://localhost:3001, then either fire requests top-to-bottom or use Collection Runner — later requests reuse ids captured by earlier ones.\n\nDates are computed at request time (next Monday, and the Saturday after it) so bookings always land inside Mon-Fri 08:00-20:00 and stay far enough in the future for the cancellation grace period.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3001" },
+    { "key": "roomId", "value": "" },
+    { "key": "otherRoomId", "value": "" },
+    { "key": "bookingId", "value": "" },
+    { "key": "idempotentBookingId", "value": "" },
+    { "key": "monday", "value": "" },
+    { "key": "saturday", "value": "" },
+    { "key": "runId", "value": "" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Next Monday, and the Saturday of that same week.",
+          "const today = new Date();",
+          "const daysUntilMonday = ((1 - today.getDay() + 7) % 7) || 7;",
+          "const monday = new Date(today);",
+          "monday.setDate(monday.getDate() + daysUntilMonday);",
+          "",
+          "const saturday = new Date(monday);",
+          "saturday.setDate(saturday.getDate() + 5);",
+          "",
+          "pm.collectionVariables.set('monday', monday.toISOString().slice(0, 10));",
+          "pm.collectionVariables.set('saturday', saturday.toISOString().slice(0, 10));"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Rooms",
+      "item": [
+        {
+          "name": "Create room",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Room names are unique, so make this run's names distinct.",
+                  "pm.collectionVariables.set('runId', Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('returns an id', () => pm.expect(pm.response.json().id).to.be.a('string'));",
+                  "pm.collectionVariables.set('roomId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Aurora {{runId}}\",\n  \"capacity\": 10,\n  \"floor\": 3,\n  \"amenities\": [\"tv\", \"whiteboard\"]\n}"
+            }
+          }
+        },
+        {
+          "name": "Create second room (for cross-room checks)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('otherRoomId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Bolt {{runId}}\",\n  \"capacity\": 4,\n  \"floor\": 1,\n  \"amenities\": [\"whiteboard\"]\n}"
+            }
+          }
+        },
+        {
+          "name": "Create room in another timezone",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('keeps the timezone', () => pm.expect(pm.response.json().timezone).to.eql('Asia/Tokyo'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Tokyo Room {{runId}}\",\n  \"capacity\": 6,\n  \"floor\": 2,\n  \"amenities\": [\"vc\"],\n  \"timezone\": \"Asia/Tokyo\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Duplicate name, different case -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+                  "pm.test('ConflictError', () => pm.expect(pm.response.json().error).to.eql('ConflictError'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"AURORA {{runId}}\",\n  \"capacity\": 4,\n  \"floor\": 1,\n  \"amenities\": []\n}"
+            }
+          }
+        },
+        {
+          "name": "Capacity 0 -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('ValidationError', () => pm.expect(pm.response.json().error).to.eql('ValidationError'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Basement {{runId}}\",\n  \"capacity\": 0,\n  \"floor\": -1,\n  \"amenities\": []\n}"
+            }
+          }
+        },
+        {
+          "name": "Unknown field -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Typo {{runId}}\",\n  \"capcity\": 5,\n  \"floor\": 1\n}"
+            }
+          }
+        },
+        {
+          "name": "List rooms (no filters)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('is an array', () => pm.expect(pm.response.json()).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/rooms", "host": ["{{baseUrl}}"], "path": ["rooms"] }
+          }
+        },
+        {
+          "name": "List rooms ?minCapacity=6&amenity=tv",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('every room matches the filters', () =>",
+                  "  pm.response.json().forEach((room) => {",
+                  "    pm.expect(room.capacity).to.be.at.least(6);",
+                  "    pm.expect(room.amenities).to.include('tv');",
+                  "  }));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/rooms?minCapacity=6&amenity=tv",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms"],
+              "query": [
+                { "key": "minCapacity", "value": "6" },
+                { "key": "amenity", "value": "tv" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List rooms ?minCapacity=abc -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/rooms?minCapacity=abc",
+              "host": ["{{baseUrl}}"],
+              "path": ["rooms"],
+              "query": [{ "key": "minCapacity", "value": "abc" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Bookings",
+      "item": [
+        {
+          "name": "Create booking 09:00-10:00",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('status is confirmed', () => pm.expect(pm.response.json().status).to.eql('confirmed'));",
+                  "pm.collectionVariables.set('bookingId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Design review\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T09:00:00+05:30\",\n  \"endTime\": \"{{monday}}T10:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Overlapping booking -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+                  "pm.test('ConflictError', () => pm.expect(pm.response.json().error).to.eql('ConflictError'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Clashing meeting\",\n  \"organizerEmail\": \"bob@example.com\",\n  \"startTime\": \"{{monday}}T09:30:00+05:30\",\n  \"endTime\": \"{{monday}}T10:30:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Back-to-back 10:00-11:00 -> 201",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created - half-open ranges do not collide', () =>",
+                  "  pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Immediately after\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T10:00:00+05:30\",\n  \"endTime\": \"{{monday}}T11:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Same slot, different room -> 201",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('201 Created', () => pm.response.to.have.status(201));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{otherRoomId}}\",\n  \"title\": \"Parallel meeting\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T09:00:00+05:30\",\n  \"endTime\": \"{{monday}}T10:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Unknown room -> 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found', () => pm.response.to.have.status(404));",
+                  "pm.test('NotFoundError', () => pm.expect(pm.response.json().error).to.eql('NotFoundError'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"11111111-1111-1111-1111-111111111111\",\n  \"title\": \"Nowhere\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T14:00:00+05:30\",\n  \"endTime\": \"{{monday}}T15:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "endTime before startTime -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('explains why', () =>",
+                  "  pm.expect(pm.response.json().message).to.eql('startTime must be before endTime'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Backwards\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T15:00:00+05:30\",\n  \"endTime\": \"{{monday}}T14:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Under 15 minutes -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Too short\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T14:00:00+05:30\",\n  \"endTime\": \"{{monday}}T14:10:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Over 4 hours -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Marathon\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T13:00:00+05:30\",\n  \"endTime\": \"{{monday}}T18:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Before 08:00 -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Too early\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T07:00:00+05:30\",\n  \"endTime\": \"{{monday}}T08:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "After 20:00 -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Too late\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T19:00:00+05:30\",\n  \"endTime\": \"{{monday}}T20:30:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Weekend -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('mentions Monday to Friday', () =>",
+                  "  pm.expect(pm.response.json().message).to.include('Monday to Friday'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Saturday session\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{saturday}}T09:00:00+05:30\",\n  \"endTime\": \"{{saturday}}T10:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Invalid email -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Bad organizer\",\n  \"organizerEmail\": \"not-an-email\",\n  \"startTime\": \"{{monday}}T14:00:00+05:30\",\n  \"endTime\": \"{{monday}}T15:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List bookings",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('has items/total/limit/offset', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.all.keys('items', 'total', 'limit', 'offset');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] }
+          }
+        },
+        {
+          "name": "List bookings ?roomId= &limit=1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('limit is honoured', () => pm.expect(pm.response.json().items).to.have.lengthOf.at.most(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/bookings?roomId={{roomId}}&limit=1&offset=0",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings"],
+              "query": [
+                { "key": "roomId", "value": "{{roomId}}" },
+                { "key": "limit", "value": "1" },
+                { "key": "offset", "value": "0" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List bookings ?from= &to=",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/bookings?from={{monday}}T00:00:00Z&to={{saturday}}T00:00:00Z",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings"],
+              "query": [
+                { "key": "from", "value": "{{monday}}T00:00:00Z" },
+                { "key": "to", "value": "{{saturday}}T00:00:00Z" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Idempotency",
+      "item": [
+        {
+          "name": "Create with Idempotency-Key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('idempotentBookingId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "postman-key-1" }
+            ],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Idempotent booking\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T15:00:00+05:30\",\n  \"endTime\": \"{{monday}}T16:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Replay same key -> same booking, no duplicate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('returns the identical booking id', () =>",
+                  "  pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('idempotentBookingId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "postman-key-1" }
+            ],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Idempotent booking\",\n  \"organizerEmail\": \"alice@example.com\",\n  \"startTime\": \"{{monday}}T15:00:00+05:30\",\n  \"endTime\": \"{{monday}}T16:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Same key, different organizer -> new booking",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created - keys are scoped per organizer', () =>",
+                  "  pm.response.to.have.status(201));",
+                  "pm.test('is a different booking', () =>",
+                  "  pm.expect(pm.response.json().id).to.not.eql(pm.collectionVariables.get('idempotentBookingId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "postman-key-1" }
+            ],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Bob reuses the key\",\n  \"organizerEmail\": \"bob@example.com\",\n  \"startTime\": \"{{monday}}T16:00:00+05:30\",\n  \"endTime\": \"{{monday}}T17:00:00+05:30\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Cancellation",
+      "item": [
+        {
+          "name": "Cancel booking",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('status is cancelled', () => pm.expect(pm.response.json().status).to.eql('cancelled'));",
+                  "pm.collectionVariables.set('cancelledAt', pm.response.json().cancelledAt);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/{{bookingId}}/cancel",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "{{bookingId}}", "cancel"]
+            }
+          }
+        },
+        {
+          "name": "Cancel again -> no-op, same booking",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('cancelledAt is unchanged', () =>",
+                  "  pm.expect(pm.response.json().cancelledAt).to.eql(pm.collectionVariables.get('cancelledAt')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/{{bookingId}}/cancel",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "{{bookingId}}", "cancel"]
+            }
+          }
+        },
+        {
+          "name": "Rebook the cancelled slot -> 201",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created - cancelled bookings do not block', () =>",
+                  "  pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/bookings", "host": ["{{baseUrl}}"], "path": ["bookings"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": \"{{roomId}}\",\n  \"title\": \"Reclaimed slot\",\n  \"organizerEmail\": \"carol@example.com\",\n  \"startTime\": \"{{monday}}T09:00:00+05:30\",\n  \"endTime\": \"{{monday}}T10:00:00+05:30\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Cancel unknown booking -> 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('404 Not Found', () => pm.response.to.have.status(404));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/11111111-1111-1111-1111-111111111111/cancel",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "11111111-1111-1111-1111-111111111111", "cancel"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Utilization report",
+      "item": [
+        {
+          "name": "Report for one business day",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('array with the documented fields', () => {",
+                  "  const rows = pm.response.json();",
+                  "  pm.expect(rows).to.be.an('array');",
+                  "  pm.expect(rows[0]).to.have.all.keys(",
+                  "    'roomId', 'roomName', 'totalBookingHours', 'utilizationPercent');",
+                  "});",
+                  "pm.test('utilizationPercent is a fraction, not 0-100', () =>",
+                  "  pm.response.json().forEach((row) =>",
+                  "    pm.expect(row.utilizationPercent).to.be.at.most(1)));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "description": "02:30Z to 14:30Z is 08:00-20:00 IST, one full business day.",
+            "url": {
+              "raw": "{{baseUrl}}/reports/room-utilization?from={{monday}}T02:30:00Z&to={{monday}}T14:30:00Z",
+              "host": ["{{baseUrl}}"],
+              "path": ["reports", "room-utilization"],
+              "query": [
+                { "key": "from", "value": "{{monday}}T02:30:00Z" },
+                { "key": "to", "value": "{{monday}}T14:30:00Z" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Report for the whole week",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/reports/room-utilization?from={{monday}}T00:00:00Z&to={{saturday}}T00:00:00Z",
+              "host": ["{{baseUrl}}"],
+              "path": ["reports", "room-utilization"],
+              "query": [
+                { "key": "from", "value": "{{monday}}T00:00:00Z" },
+                { "key": "to", "value": "{{saturday}}T00:00:00Z" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Missing from/to -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 Bad Request', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/reports/room-utilization",
+              "host": ["{{baseUrl}}"],
+              "path": ["reports", "room-utilization"]
+            }
+          }
+        },
+        {
+          "name": "from after to -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('explains why', () =>",
+                  "  pm.expect(pm.response.json().message).to.eql('from must be before to'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/reports/room-utilization?from={{saturday}}T00:00:00Z&to={{monday}}T00:00:00Z",
+              "host": ["{{baseUrl}}"],
+              "path": ["reports", "room-utilization"],
+              "query": [
+                { "key": "from", "value": "{{saturday}}T00:00:00Z" },
+                { "key": "to", "value": "{{monday}}T00:00:00Z" }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
